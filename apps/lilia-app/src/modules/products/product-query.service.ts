@@ -3,7 +3,9 @@ import { Optional, Injectable, NotFoundException } from '@nestjs/common';
 import { OrderStatus, Prisma, ProductType, VendorType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
+  maskPrivatePremises,
   PUBLIC_VENDOR_ORDER_BY,
+  PUBLIC_VENDOR_QUARTIER_SELECT,
   PUBLIC_VENDOR_SELECT,
   PUBLIC_VENDOR_WHERE,
 } from '../../common/vendor-visibility';
@@ -541,7 +543,11 @@ export class ProductQueryService {
             { specialties: { some: { name: { contains: searchTerm, mode: 'insensitive' } } } },
           ],
         },
-        select: { ...PUBLIC_VENDOR_SELECT, ...RESTAURANT_LIST_INCLUDE },
+        select: {
+          ...PUBLIC_VENDOR_SELECT,
+          ...RESTAURANT_LIST_INCLUDE,
+          ...PUBLIC_VENDOR_QUARTIER_SELECT,
+        },
         orderBy: [...PUBLIC_VENDOR_ORDER_BY],
         take: limit,
       }),
@@ -574,7 +580,7 @@ export class ProductQueryService {
     ]);
 
     return {
-      restaurants,
+      restaurants: restaurants.map(maskPrivatePremises),
       products: withPublicModifiers(
         withVariantStock(withAvailableNow(products, now)),
         modifiersOn,

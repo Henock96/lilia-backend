@@ -5,7 +5,11 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { PUBLIC_VENDOR_WHERE } from '../../common/vendor-visibility';
+import {
+  maskPrivatePremises,
+  PUBLIC_VENDOR_QUARTIER_SELECT,
+  PUBLIC_VENDOR_WHERE,
+} from '../../common/vendor-visibility';
 import { availableProductWhere } from '../products/product-availability';
 
 /** Taille de page par défaut des listes publiques de menus. */
@@ -187,6 +191,9 @@ export class MenuQueryService {
             adresse: true,
             phone: true,
             imageUrl: true,
+            // WSEC-04 — de quoi masquer le domicile d'une cuisine maison.
+            vendorType: true,
+            ...PUBLIC_VENDOR_QUARTIER_SELECT,
           },
         },
         images: { orderBy: [{ isCover: 'desc' }, { displayOrder: 'asc' }] },
@@ -199,7 +206,7 @@ export class MenuQueryService {
 
     return {
       message: 'Menu récupéré avec succès',
-      data: menu,
+      data: { ...menu, restaurant: maskPrivatePremises(menu.restaurant) },
     };
   }
 

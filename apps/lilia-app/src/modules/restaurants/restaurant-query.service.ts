@@ -2,7 +2,9 @@
 import { Optional, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
+  maskPrivatePremises,
   PUBLIC_VENDOR_ORDER_BY,
+  PUBLIC_VENDOR_QUARTIER_SELECT,
   PUBLIC_VENDOR_SELECT,
   PUBLIC_VENDOR_WHERE,
 } from '../../common/vendor-visibility';
@@ -71,6 +73,7 @@ export class RestaurantQueryService {
         select: {
           ...PUBLIC_VENDOR_SELECT,
           ...RESTAURANT_LIST_INCLUDE,
+          ...PUBLIC_VENDOR_QUARTIER_SELECT,
           // F3-11 — offre boutique en cours (badge « −10 % »).
           ...activeOfferRelationSelect(now),
         },
@@ -87,7 +90,7 @@ export class RestaurantQueryService {
 
     const offersOn = await vendorOffersEnabled(this.platformSettings);
     return {
-      data: restaurants.map((r) => withActiveOffer(r, offersOn)),
+      data: restaurants.map((r) => maskPrivatePremises(withActiveOffer(r, offersOn))),
       meta: {
         page,
         limit,
@@ -123,6 +126,7 @@ export class RestaurantQueryService {
         ...PUBLIC_VENDOR_SELECT,
         ...vendorMenuInclude(this.prisma.product.fields, now),
         ...RESTAURANT_INCLUDE,
+        ...PUBLIC_VENDOR_QUARTIER_SELECT,
         ...activeOfferRelationSelect(now),
       },
     });
@@ -136,7 +140,9 @@ export class RestaurantQueryService {
 
     return {
       data: {
-        ...withActiveOffer(rest, await vendorOffersEnabled(this.platformSettings)),
+        ...maskPrivatePremises(
+          withActiveOffer(rest, await vendorOffersEnabled(this.platformSettings)),
+        ),
         products: withPublicModifiers(
           withVariantStock(withAvailableNow(products, now)),
           await modifiersEnabled(this.platformSettings),
@@ -190,6 +196,7 @@ export class RestaurantQueryService {
       select: {
         ...PUBLIC_VENDOR_SELECT,
         ...RESTAURANT_LIST_INCLUDE,
+        ...PUBLIC_VENDOR_QUARTIER_SELECT,
         ...activeOfferRelationSelect(new Date()),
       },
     });
@@ -202,7 +209,7 @@ export class RestaurantQueryService {
       .map((id) => restaurants.find((r) => r.id === id))
       .filter(Boolean)
       .map((r) => ({
-        ...withActiveOffer(r, offersOn),
+        ...maskPrivatePremises(withActiveOffer(r, offersOn)),
         ...(ratings.get(r.id) ?? { averageRating: null, totalReviews: 0 }),
         orderCount: countMap.get(r.id) ?? 0,
       }));
@@ -218,6 +225,7 @@ export class RestaurantQueryService {
       // rouvrirait la fuite sans que personne ne relise ce fichier.
       select: {
         ...PUBLIC_VENDOR_SELECT,
+        ...PUBLIC_VENDOR_QUARTIER_SELECT,
         specialties: true,
         operatingHours: true,
         photos: PHOTOS_GALLERY,
@@ -225,7 +233,7 @@ export class RestaurantQueryService {
       orderBy: { createdAt: 'desc' },
     });
     return {
-      data: resto,
+      data: resto.map(maskPrivatePremises),
       message: 'Restaurant récupéré avec succès'
     }
   }

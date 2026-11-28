@@ -245,6 +245,12 @@ export const envValidationSchema = Joi.object({
   // 0 désactive le plafond.
   PAYMENT_MAX_ATTEMPTS: Joi.number().integer().min(0).default(3),
 
+  // Numéros Mobile Money distincts qu'un compte peut solliciter sur 24 h
+  // (WSEC-06). Payer depuis le téléphone d'un proche est légitime ; viser une
+  // série de numéros ressemble à une sollicitation frauduleuse ou à du
+  // harcèlement. 0 désactive le plafond.
+  PAYMENT_MAX_PHONES_PER_DAY: Joi.number().integer().min(0).default(3),
+
   // Délai au-delà duquel un encaissement dont le prestataire ne sait rien est
   // clos (`RECONCILIATION_TIMEOUT`). Ne s'applique PAS aux reversements, qui
   // demandent un arbitrage humain (cf. PaymentReconciliationService).

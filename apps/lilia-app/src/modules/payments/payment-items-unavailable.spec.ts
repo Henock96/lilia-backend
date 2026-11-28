@@ -36,6 +36,8 @@ describe('POST /payments — articles devenus indisponibles (D-3)', () => {
     payment: {
       create: jest.fn(),
       findFirst: jest.fn(),
+      // WSEC-06 : aucun numéro sollicité dans les 24 h.
+      findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn(),
       findUniqueOrThrow: jest.fn(),
       updateMany: jest.fn(),

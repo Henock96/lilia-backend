@@ -48,6 +48,8 @@ describe('PaymentService — encaissement', () => {
     payment: {
       create: jest.fn(),
       findFirst: jest.fn(),
+      // WSEC-06 : numéros sollicités par le compte sur 24 h (aucun par défaut).
+      findMany: jest.fn(),
       findUnique: jest.fn(),
       findUniqueOrThrow: jest.fn(),
       updateMany: jest.fn(),
@@ -111,6 +113,7 @@ describe('PaymentService — encaissement', () => {
     events.record.mockResolvedValue('evt-1');
     outbox.enqueueInTransaction.mockResolvedValue('ob-1');
     prisma.payment.count.mockResolvedValue(0);
+    prisma.payment.findMany.mockResolvedValue([]);
     prisma.paymentEvent.findFirst.mockResolvedValue(null);
     prisma.incident.create.mockResolvedValue({ id: 'inc-1' });
     prisma.user.findUnique.mockResolvedValue({ id: 'u1', role: 'CLIENT' });
@@ -498,6 +501,41 @@ describe('PaymentService — encaissement', () => {
         ),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(prisma.payment.create).not.toHaveBeenCalled();
+    });
+
+    it('WSEC-06 : un 4e numéro distinct en 24 h → 429, aucune demande au prestataire', async () => {
+      prisma.payment.findMany.mockResolvedValue([
+        { phoneNumber: '061111111' },
+        { phoneNumber: '062222222' },
+        { phoneNumber: '053333333' },
+      ]);
+
+      const attempt = service.createPayment(
+        { orderId: 'o1', phoneNumber: '064444444' } as never,
+        'uid-1',
+        'provider',
+      );
+
+      await expect(attempt).rejects.toBeInstanceOf(HttpException);
+      await expect(attempt).rejects.toMatchObject({ status: 429 });
+      expect(prisma.payment.create).not.toHaveBeenCalled();
+      expect(provider.createCollection).not.toHaveBeenCalled();
+    });
+
+    it('WSEC-06 : un numéro déjà utilisé passe toujours, même saisi avec l’indicatif', async () => {
+      prisma.payment.findMany.mockResolvedValue([
+        { phoneNumber: '061111111' },
+        { phoneNumber: '062222222' },
+        { phoneNumber: '053333333' },
+      ]);
+
+      await expect(
+        service.createPayment(
+          { orderId: 'o1', phoneNumber: '+242 06 111 11 11' } as never,
+          'uid-1',
+          'provider',
+        ),
+      ).resolves.toMatchObject({ paymentId: 'pay-1' });
     });
 
     it('ADMIN peut payer pour un client (support)', async () => {

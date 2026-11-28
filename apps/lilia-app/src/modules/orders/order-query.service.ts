@@ -49,7 +49,11 @@ export class OrderQueryService {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: {
-        restaurant: { select: { nom: true, imageUrl: true, adresse: true } },
+        // `phone` : le client d'une commande doit pouvoir joindre son vendeur,
+        // y compris une cuisine maison dont le téléphone n'est plus public.
+        restaurant: {
+          select: { nom: true, imageUrl: true, adresse: true, phone: true },
+        },
         items: {
           include: {
             product: { select: { nom: true, imageUrl: true } },
@@ -72,7 +76,7 @@ export class OrderQueryService {
     // « Notez votre commande » sans recopier la règle de preuve.
     const review = await this.reviewVerdictFor(order);
     if (order.isDelivery) {
-      return { ...withoutPayoutSchedule(withActions), review };
+      return { ...projectOrderForClient(withActions), review };
     }
 
     // F3-07 / D-P5 — le code de retrait n'est lu que pour le CLIENT
@@ -87,7 +91,7 @@ export class OrderQueryService {
             })
           )?.code ?? null)
         : null;
-    return { ...withoutPayoutSchedule(withActions), pickupCode, review };
+    return { ...projectOrderForClient(withActions), pickupCode, review };
   }
 
   /** Deux lectures par index unique, seulement pour une commande livrée. */
@@ -148,7 +152,7 @@ export class OrderQueryService {
     ]);
     return {
       data: (await this.withAllowedActions(orders, user.role)).map(
-        withoutPayoutSchedule,
+        projectOrderForClient,
       ),
       meta: this.pagination.getPaginationMeta(page, limit, total),
     };
@@ -541,12 +545,59 @@ export class OrderQueryService {
 }
 
 /**
- * L'échéance de versement au vendeur ne regarde pas le client (F3-07) : elle
- * reste lisible par le vendeur et l'admin, pas dans les lectures client.
+ * Colonnes de `Order` qui ne regardent pas le client (WSEC-01, audit du
+ * 28/11/2026). Elles partaient toutes : `withoutPayoutSchedule` ne retirait
+ * que `payoutDueAt`.
+ *
+ * - `payoutDueAt` : échéance de versement au vendeur (F3-07) ;
+ * - commission et économie de la commande : prélèvement sur le vendeur,
+ *   remise qu'il finance, subvention de livraison, coût brut de la course —
+ *   ce sont les comptes du vendeur et de Lilia, pas ceux de l'acheteur ;
+ * - `failureDecidedBy` : identifiant de l'agent qui a tranché un échec ;
+ * - `idempotencyKey` : détail de transport, sans usage côté client.
+ *
+ * Retirer une colonne d'ici ne la publie pas ailleurs : les vues vendeur et
+ * admin passent par d'autres projections.
  */
-function withoutPayoutSchedule<T extends { payoutDueAt?: Date | null }>(
+export const CLIENT_HIDDEN_ORDER_FIELDS = [
+  'payoutDueAt',
+  'commissionPercent',
+  'commissionAmount',
+  'vendorFundedDiscountXaf',
+  'vendorDeliverySubsidyXaf',
+  'deliveryFeeGross',
+  'deliveryFeeBaseXaf',
+  'deliveryTariffVersion',
+  'deliveryDistanceKm',
+  'failureDecidedBy',
+  'idempotencyKey',
+] as const;
+
+type ClientHiddenField = (typeof CLIENT_HIDDEN_ORDER_FIELDS)[number];
+type ClientDelivery = { id: string; status: string };
+
+/**
+ * Commande telle que la lit son client.
+ *
+ * La livraison est réduite à `{ id, status }` (liste blanche) : la ligne
+ * entière portait la paie du livreur (D-PAY) et sa dernière position, visible
+ * ici à tout statut alors que `GET /deliveries/by-order/:id` ne la montre
+ * qu'en `EN_TRANSIT` (F3-12.0). Le suivi passe par cette route-là.
+ */
+export function projectOrderForClient<T extends object>(
   order: T,
-): Omit<T, 'payoutDueAt'> {
-  const { payoutDueAt: _payoutDueAt, ...rest } = order;
-  return rest;
+): Omit<T, ClientHiddenField | 'delivery'> & {
+  delivery?: ClientDelivery | null;
+} {
+  const visible = { ...order } as Record<string, unknown>;
+  for (const field of CLIENT_HIDDEN_ORDER_FIELDS) delete visible[field];
+  if ('delivery' in order) {
+    const delivery = order.delivery as ClientDelivery | null | undefined;
+    visible.delivery = delivery
+      ? { id: delivery.id, status: delivery.status }
+      : null;
+  }
+  return visible as Omit<T, ClientHiddenField | 'delivery'> & {
+    delivery?: ClientDelivery | null;
+  };
 }

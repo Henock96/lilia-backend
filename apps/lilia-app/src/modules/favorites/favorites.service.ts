@@ -4,6 +4,10 @@
   ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import {
+  maskPrivatePremises,
+  PUBLIC_VENDOR_QUARTIER_SELECT,
+} from '../../common/vendor-visibility';
 
 @Injectable()
 export class FavoritesService {
@@ -17,6 +21,7 @@ export class FavoritesService {
           include: {
             specialties: true,
             photos: { orderBy: [{ isCover: 'desc' }, { displayOrder: 'asc' }] },
+            ...PUBLIC_VENDOR_QUARTIER_SELECT,
           },
         },
       },
@@ -53,7 +58,9 @@ export class FavoritesService {
     return { isFavorite: !!fav };
   }
 
-  private formatRestaurant(r: any) {
+  private formatRestaurant(raw: any) {
+    // Cuisine maison : le quartier à la place du domicile (WSEC-04).
+    const r = maskPrivatePremises(raw);
     return {
       id: r.id,
       nom: r.nom,
