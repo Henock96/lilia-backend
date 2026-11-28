@@ -10,7 +10,10 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AdminAuditAction, Prisma, User, VendorType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
+  maskPrivatePremises,
   PUBLIC_VENDOR_ORDER_BY,
+  PUBLIC_VENDOR_PROFILE_SELECT,
+  PUBLIC_VENDOR_QUARTIER_SELECT,
   PUBLIC_VENDOR_SELECT,
   PUBLIC_VENDOR_WHERE,
 } from '../../common/vendor-visibility';
@@ -68,6 +71,16 @@ const VENDOR_RELATIONS = {
 } satisfies Prisma.RestaurantInclude;
 
 /**
+ * Relations des lectures **publiques** : profil sans `licenseNumber`, et le
+ * quartier qui remplace l'adresse d'une cuisine maison (WSEC-04).
+ */
+const PUBLIC_VENDOR_RELATIONS = {
+  ...VENDOR_RELATIONS,
+  ...PUBLIC_VENDOR_PROFILE_SELECT,
+  ...PUBLIC_VENDOR_QUARTIER_SELECT,
+} satisfies Prisma.RestaurantSelect;
+
+/**
  * Détail vendeur = identité publique + **la** carte partagée.
  *
  * ⚠️ Le bloc catalogue ne se déclare plus ici. Il vient de
@@ -94,7 +107,7 @@ const VENDOR_RELATIONS = {
 function vendorDetailSelect(fields: ProductTimeFields, now = new Date()) {
   return {
     ...PUBLIC_VENDOR_SELECT,
-    ...VENDOR_RELATIONS,
+    ...PUBLIC_VENDOR_RELATIONS,
     ...vendorMenuInclude(fields, now),
     // F3-11 — offre boutique en cours, sans budget ni consommation.
     ...activeOfferRelationSelect(now),
@@ -202,7 +215,7 @@ export class VendorsService {
         where,
         select: {
           ...PUBLIC_VENDOR_SELECT,
-          ...VENDOR_RELATIONS,
+          ...PUBLIC_VENDOR_RELATIONS,
           ...activeOfferRelationSelect(now),
         },
         orderBy: [...PUBLIC_VENDOR_ORDER_BY],
@@ -217,10 +230,12 @@ export class VendorsService {
       this.nextOpenings(vendors, now),
     ]);
     return {
-      data: vendors.map((v) => ({
-        ...withActiveOffer(v, offersOn),
-        nextOpeningAt: nextOpenings.get(v.id) ?? null,
-      })),
+      data: vendors.map((v) =>
+        maskPrivatePremises({
+          ...withActiveOffer(v, offersOn),
+          nextOpeningAt: nextOpenings.get(v.id) ?? null,
+        }),
+      ),
       meta: {
         page,
         limit,
@@ -260,7 +275,9 @@ export class VendorsService {
 
     return {
       data: {
-        ...withActiveOffer(rest, await vendorOffersEnabled(this.platformSettings)),
+        ...maskPrivatePremises(
+          withActiveOffer(rest, await vendorOffersEnabled(this.platformSettings)),
+        ),
         nextOpeningAt: nextOpenings.get(vendor.id) ?? null,
         products: withPublicModifiers(
           withVariantStock(withAvailableNow(products, now)),

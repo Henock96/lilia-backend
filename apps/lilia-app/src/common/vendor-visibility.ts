@@ -230,3 +230,79 @@ export const WITHHELD_VENDOR_FIELDS = {
    */
   minAgeRequired: 'champ mort (alcool non commercialisé)',
 } as const satisfies Partial<Record<keyof Prisma.RestaurantSelect, string>>;
+
+/**
+ * Vendeurs installés **chez un particulier** (WSEC-04, audit du 28/11/2026).
+ *
+ * Une cuisine maison, c'est le domicile de la personne qui cuisine. Les
+ * lectures publiques servaient son adresse exacte, sa position GPS et son
+ * téléphone personnel à n'importe qui, sans compte. Décision du 28/11 : en
+ * public, le **quartier seul**, sans téléphone. Le client d'une commande lit
+ * l'adresse et le téléphone dans le détail de **sa** commande
+ * (`GET /orders/:id`), qui n'est pas une lecture publique.
+ */
+export const PRIVATE_PREMISES_VENDOR_TYPES: readonly string[] = ['HOME_COOK'];
+
+/**
+ * Relation à joindre à toute lecture publique d'un vendeur : c'est elle qui
+ * remplace l'adresse d'un particulier. Hors de {@link PUBLIC_VENDOR_SELECT},
+ * qui ne liste que des colonnes (`vendor-public-projection.spec.ts`).
+ */
+export const PUBLIC_VENDOR_QUARTIER_SELECT = {
+  quartier: { select: { nom: true, ville: true } },
+} as const satisfies Prisma.RestaurantSelect;
+
+/**
+ * Profil vendeur publié. `licenseNumber` en est retiré : un numéro de licence
+ * n'apprend rien à l'acheteur et identifie l'exploitant auprès de tiers.
+ */
+export const PUBLIC_VENDOR_PROFILE_SELECT = {
+  vendorProfile: {
+    select: {
+      id: true,
+      restaurantId: true,
+      story: true,
+      certifications: true,
+      specialties: true,
+      nextAvailableSlot: true,
+      productionNote: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+  },
+} as const satisfies Prisma.RestaurantSelect;
+
+/** Ce qu'un particulier laisse voir de sa localisation. */
+function publicLocality(
+  quartier: { nom: string; ville?: string | null } | null | undefined,
+) {
+  if (!quartier) return 'Brazzaville';
+  return `${quartier.nom}, ${quartier.ville ?? 'Brazzaville'}`;
+}
+
+/**
+ * Masque, pour les vendeurs de {@link PRIVATE_PREMISES_VENDOR_TYPES}, ce qui
+ * localise ou joint la personne : adresse exacte, GPS, téléphone, consignes
+ * d'accès. Sans effet sur les autres types.
+ *
+ * ⚠️ `adresse` reste une **chaîne** (le quartier) : l'application Flutter
+ * déployée la lit en `as String`, un `null` y ferait planter le décodage de
+ * tout le catalogue. `phone`, `latitude` et `longitude` sont déjà facultatifs
+ * pour tous les clients.
+ */
+export function maskPrivatePremises<T extends object>(vendor: T): T {
+  const row = vendor as Record<string, unknown>;
+  if (!PRIVATE_PREMISES_VENDOR_TYPES.includes(String(row.vendorType))) {
+    return vendor;
+  }
+  return {
+    ...row,
+    adresse: publicLocality(
+      row.quartier as { nom: string; ville?: string | null } | null | undefined,
+    ),
+    phone: null,
+    latitude: null,
+    longitude: null,
+    deliveryInstructions: null,
+  } as T;
+}

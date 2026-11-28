@@ -75,6 +75,14 @@ export function maskPhone(phone?: string): string {
   return `***${trimmed.slice(-2)}`;
 }
 
+/**
+ * Clé de comparaison d'un numéro payeur : les 9 derniers chiffres. Le même
+ * téléphone arrive en `06…`, `2420…` ou `+242 06 …` selon le client.
+ */
+export function payerPhoneKey(phone: string): string {
+  return phone.replace(/\D/g, '').slice(-9);
+}
+
 /** Masque une référence de transaction : garde les 4 derniers caractères. */
 export function maskRef(ref?: string | null): string {
   if (!ref) return 'n/a';
@@ -123,6 +131,14 @@ export class PaymentService {
    */
   private readonly maxAttempts: number;
 
+  /**
+   * Numéros distincts qu'un compte peut solliciter sur 24 h glissantes
+   * (WSEC-06, audit du 28/11/2026). `maxAttempts` borne une commande ; rien ne
+   * bornait le nombre de **téléphones tiers** qu'un compte pouvait faire
+   * sonner, commande après commande.
+   */
+  private readonly maxPhonesPerDay: number;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitter2,
@@ -137,6 +153,9 @@ export class PaymentService {
   ) {
     this.maxAttempts = Number(
       this.config.get<number>('PAYMENT_MAX_ATTEMPTS', 3),
+    );
+    this.maxPhonesPerDay = Number(
+      this.config.get<number>('PAYMENT_MAX_PHONES_PER_DAY', 3),
     );
   }
 
@@ -169,6 +188,7 @@ export class PaymentService {
     }
 
     await this.assertAttemptsRemaining(order.id);
+    await this.assertPayerPhoneAllowed(order.userId, request.phoneNumber);
 
     const provider = this.registry.forNewTransaction();
     this.assertClientHandlesProviderFlow(provider.name, clientFlow);
@@ -1401,6 +1421,41 @@ export class PaymentService {
           'Elle sera annulée automatiquement ; vous pourrez la repasser.',
       );
     }
+  }
+
+  /**
+   * Plafond de numéros distincts — voir `maxPhonesPerDay`.
+   *
+   * Un numéro **déjà** sollicité par ce compte dans la fenêtre passe toujours :
+   * une reprise après échec sur le même téléphone ne doit jamais être bloquée.
+   * La comparaison porte sur les 9 derniers chiffres, pour qu'un même numéro
+   * saisi avec ou sans indicatif compte une seule fois.
+   */
+  private async assertPayerPhoneAllowed(userId: string, phoneNumber: string) {
+    if (this.maxPhonesPerDay <= 0) return;
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const recent = await this.prisma.payment.findMany({
+      where: { createdAt: { gte: since }, order: { userId } },
+      select: { phoneNumber: true },
+      distinct: ['phoneNumber'],
+      take: 50,
+    });
+    const known = new Set(recent.map((p) => payerPhoneKey(p.phoneNumber)));
+    if (
+      known.has(payerPhoneKey(phoneNumber)) ||
+      known.size < this.maxPhonesPerDay
+    ) {
+      return;
+    }
+    throw new HttpException(
+      {
+        message:
+          'Trop de numéros différents utilisés pour payer aujourd’hui. ' +
+          'Payez avec un numéro déjà utilisé, ou réessayez demain.',
+        code: 'PAYMENT_PHONE_LIMIT',
+      },
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
   }
 
   private async assertPaymentAccess(orderUserId: string, firebaseUid: string) {
