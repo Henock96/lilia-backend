@@ -3,6 +3,7 @@ import { Controller, Get, Post, Body, Put, Delete, HttpCode, HttpStatus, Headers
 import { Throttle } from '@nestjs/throttler';
 import { UserService } from './users.service';
 import { UserDeletionService } from './user-deletion.service';
+import { UserSessionService } from './user-session.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { FirebaseUser } from '../auth/decorators/firebase-user.decorator';
 import { DecodedIdToken } from 'firebase-admin/auth';
@@ -28,6 +29,7 @@ export class UsersController {
   constructor(
     private readonly userService: UserService,
     private readonly userDeletionService: UserDeletionService,
+    private readonly userSessionService: UserSessionService,
   ) {}
      // Endpoint pour récupérer toutes les commandes d'un utilisateur spécifique
 
@@ -106,6 +108,20 @@ export class UsersController {
   getProfile(@CurrentUser() user: User) {
     return { user: user ? withoutBanPending(user) : null };
   }
+
+  /**
+   * Déconnexion côté serveur (ADM-08, audit admin du 29/11/2026) : pour un
+   * ADMIN, révoque ses jetons — un jeton intercepté cesse d'ouvrir les routes
+   * à capacité. Sans effet pour les autres rôles. Appelée par l'admin web
+   * AVANT `signOut` Firebase, tant que le jeton est valable.
+   */
+  @Post('me/logout')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ short: { limit: 2, ttl: 1000 }, long: { limit: 10, ttl: 60_000 } })
+  logout(@CurrentUser() user: User) {
+    return this.userSessionService.revokeOnLogout(user);
+  }
+
   /**
    * Met à jour le profil du user connecté.
    * On utilise user.id depuis request.user — pas besoin de re-fetch.

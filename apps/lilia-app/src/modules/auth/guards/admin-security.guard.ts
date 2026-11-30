@@ -6,6 +6,7 @@ import {
   Logger,
   OnModuleInit,
   Optional,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -26,6 +27,18 @@ export const ADMIN_PROTECTION_SWITCHES = [
 /** Âge maximal de la dernière authentification pour un geste FINANCE_* (R-08.2). */
 export const FINANCE_STEP_UP_MINUTES = 15;
 
+/**
+ * Codes Firebase qui disent « ce jeton ne vaut plus » (ADM-08). Le jeton a pu
+ * expirer entre `FirebaseAuthGuard` et ici, ou le compte être désactivé (ban).
+ */
+const REVOKED_TOKEN_CODES: readonly string[] = [
+  'auth/id-token-revoked',
+  'auth/id-token-expired',
+  'auth/user-disabled',
+  'auth/user-not-found',
+  'auth/argument-error',
+];
+
 const MFA_CAPABILITIES: readonly AdminCapability[] = [
   AdminCapability.FINANCE_EXECUTE,
   AdminCapability.FINANCE_APPROVE,
@@ -44,8 +57,13 @@ const MFA_CAPABILITIES: readonly AdminCapability[] = [
  *     TOTP activé dans Firebase et les admins enrôlés :
  *     - second facteur présent dans le jeton (403 `MFA_REQUIRED`) ;
  *     - pour `FINANCE_*`, authentification de moins de 15 min
- *       (401 `MFA_STEP_UP_REQUIRED`) et jeton non révoqué (R-08.3 :
- *       `checkRevoked`, un appel Firebase — sur ces routes seulement).
+ *       (401 `MFA_STEP_UP_REQUIRED`) ;
+ *  3. **révocation** (ADM-08, audit admin du 29/11/2026) : jeton revérifié
+ *     avec `checkRevoked` sur **toute** route à capacité — c'est-à-dire tout
+ *     `/admin/*` classé. La déconnexion d'un ADMIN révoque ses jetons
+ *     (`POST /users/me/logout`) ; sans cette vérification, un jeton
+ *     intercepté restait utilisable jusqu'à 1 h. Un appel Firebase par
+ *     requête ADMIN, sur un trafic de quelques opérateurs.
  */
 @Injectable()
 export class AdminSecurityGuard implements CanActivate, OnModuleInit {
@@ -86,9 +104,17 @@ export class AdminSecurityGuard implements CanActivate, OnModuleInit {
       });
     }
 
-    if (!this.mfaRequired() || !MFA_CAPABILITIES.includes(capability)) {
-      return true;
+    if (this.mfaRequired() && MFA_CAPABILITIES.includes(capability)) {
+      this.checkMfa(request, capability);
     }
+    await this.assertNotRevoked(request);
+    return true;
+  }
+
+  private checkMfa(
+    request: AuthenticatedRequest,
+    capability: AdminCapability,
+  ): void {
     const token = request.firebaseUser as
       | { firebase?: { sign_in_second_factor?: string }; auth_time?: number }
       | undefined;
@@ -107,14 +133,35 @@ export class AdminSecurityGuard implements CanActivate, OnModuleInit {
           code: 'MFA_STEP_UP_REQUIRED',
         });
       }
-      const raw = request.headers.authorization?.split(' ')[1];
-      try {
-        await this.firebase.getAuth().verifyIdToken(raw ?? '', true);
-      } catch {
+    }
+  }
+
+  /**
+   * ADM-08 — un jeton émis avant la révocation (déconnexion, ban) est refusé.
+   *
+   * Fermé par défaut, mais sans confondre les causes : une révocation est un
+   * 401 `TOKEN_REVOKED` (« reconnectez-vous ») ; un Firebase injoignable est
+   * un 503 — le traiter en 401 déconnecterait tous les opérateurs au premier
+   * incident réseau, alors que leur session est intacte.
+   */
+  private async assertNotRevoked(request: AuthenticatedRequest): Promise<void> {
+    const raw = request.headers.authorization?.split(' ')[1];
+    try {
+      await this.firebase.getAuth().verifyIdToken(raw ?? '', true);
+    } catch (err) {
+      const code = (err as { code?: string }).code ?? '';
+      if (REVOKED_TOKEN_CODES.includes(code)) {
         throw new UnauthorizedException('TOKEN_REVOKED');
       }
+      this.logger.warn(
+        `Vérification de révocation impossible : ${code || 'erreur inconnue'}`,
+      );
+      throw new ServiceUnavailableException({
+        message:
+          'Vérification de la session indisponible. Réessayez dans un instant.',
+        code: 'SESSION_CHECK_UNAVAILABLE',
+      });
     }
-    return true;
   }
 
   /**

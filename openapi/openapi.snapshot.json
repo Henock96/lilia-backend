@@ -13206,6 +13206,20 @@
         ]
       }
     },
+    "/users/me/logout": {
+      "post": {
+        "operationId": "UsersController_logout",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Users"
+        ]
+      }
+    },
     "/users/me/loyalty": {
       "get": {
         "operationId": "UsersController_getLoyaltyTransactions",
