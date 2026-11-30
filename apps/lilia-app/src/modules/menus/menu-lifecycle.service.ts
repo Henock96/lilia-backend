@@ -3,10 +3,12 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   Injectable,
   NotFoundException,
-  ForbiddenException,
   Logger,
 } from '@nestjs/common';
+import { AdminAuditAction } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AdminAuditService } from '../admin-audit/admin-audit.service';
+import { assertMenuWriteAccess } from './menu-access';
 import {
   CATALOG_CHANGED,
   CatalogChangedEvent,
@@ -26,7 +28,27 @@ export class MenuLifecycleService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly audit: AdminAuditService,
   ) {}
+
+  /**
+   * ADM-13 — un ADMIN qui touche au menu d'un vendeur laisse une trace, comme
+   * à la création (`MenuCommandService.create`).
+   */
+  private async recordAdminEdit(
+    adminId: string | null,
+    menu: { id: string; nom: string; restaurantId: string },
+    action: 'delete' | 'stock' | 'toggle',
+  ): Promise<void> {
+    if (!adminId) return;
+    await this.audit.record({
+      actorId: adminId,
+      action: AdminAuditAction.VENDOR_CATALOG_EDITED,
+      targetType: 'Restaurant',
+      targetId: menu.restaurantId,
+      metadata: { entity: 'MenuDuJour', menuId: menu.id, nom: menu.nom, action },
+    });
+  }
 
   /** Cf. `ProductCommandService.touchCatalog` — émis hors transaction. */
   private touchCatalog(restaurantId: string, reason: string): void {
@@ -58,12 +80,13 @@ export class MenuLifecycleService {
       throw new NotFoundException('Menu non trouvé');
     }
 
-    // 2. Vérifier que l'utilisateur est le propriétaire du restaurant
-    if (menu.restaurant.owner.firebaseUid !== firebaseUid) {
-      throw new ForbiddenException(
-        'Vous n\'êtes pas autorisé à supprimer ce menu',
-      );
-    }
+    // 2. Propriétaire, ou ADMIN tracé (ADM-13)
+    const { onBehalfOf } = await assertMenuWriteAccess(
+      this.prisma,
+      menu,
+      firebaseUid,
+      'Vous n\'êtes pas autorisé à supprimer ce menu',
+    );
 
     // 3. Si PLAT_SPECIAL, recuperer l'ID du produit phantom avant suppression
     const phantomProductId =
@@ -103,6 +126,7 @@ export class MenuLifecycleService {
       }
     }
 
+    await this.recordAdminEdit(onBehalfOf, menu, 'delete');
     this.touchCatalog(menu.restaurantId, 'menu.removed');
 
     return {
@@ -123,14 +147,12 @@ export class MenuLifecycleService {
       throw new NotFoundException('Menu non trouvé');
     }
 
-    const user = await this.prisma.user.findFirst({ where: { firebaseUid } });
-    if (!user) throw new NotFoundException('Utilisateur non trouvé.');
-
-    if (user.role !== 'ADMIN' && menu.restaurant.owner.firebaseUid !== firebaseUid) {
-      throw new ForbiddenException(
-        'Vous n\'êtes pas autorisé à modifier le stock de ce menu',
-      );
-    }
+    const { onBehalfOf } = await assertMenuWriteAccess(
+      this.prisma,
+      menu,
+      firebaseUid,
+      'Vous n\'êtes pas autorisé à modifier le stock de ce menu',
+    );
 
     const updated = await this.prisma.menuDuJour.update({
       where: { id: menuId },
@@ -140,6 +162,7 @@ export class MenuLifecycleService {
       },
     });
 
+    await this.recordAdminEdit(onBehalfOf, menu, 'stock');
     this.touchCatalog(updated.restaurantId, 'menu.stock');
 
     return {
@@ -167,11 +190,12 @@ export class MenuLifecycleService {
       throw new NotFoundException('Menu non trouvé');
     }
 
-    if (menu.restaurant.owner.firebaseUid !== firebaseUid) {
-      throw new ForbiddenException(
-        'Vous n\'êtes pas autorisé à modifier ce menu',
-      );
-    }
+    const { onBehalfOf } = await assertMenuWriteAccess(
+      this.prisma,
+      menu,
+      firebaseUid,
+      'Vous n\'êtes pas autorisé à modifier ce menu',
+    );
 
     const updatedMenu = await this.prisma.menuDuJour.update({
       where: { id },
@@ -180,6 +204,7 @@ export class MenuLifecycleService {
       },
     });
 
+    await this.recordAdminEdit(onBehalfOf, menu, 'toggle');
     this.touchCatalog(updatedMenu.restaurantId, 'menu.toggled');
 
     return {

@@ -51,7 +51,10 @@ describe('VendorOnboardingService', () => {
     };
     outbox = { enqueueInTransaction: jest.fn().mockResolvedValue('outbox-1') };
     audit = { record: jest.fn().mockResolvedValue(undefined) };
-    photos = { cleanupCloudinary: jest.fn().mockResolvedValue(undefined) };
+    photos = {
+      cleanupCloudinary: jest.fn().mockResolvedValue(undefined),
+      resolvePublicId: jest.fn().mockReturnValue(null),
+    };
     events = { emit: jest.fn() };
 
     service = new VendorOnboardingService(
@@ -512,13 +515,48 @@ describe('VendorOnboardingService', () => {
       prisma.restaurant.update.mockResolvedValue({ id: 'r1' });
       prisma.restaurant.findUniqueOrThrow.mockResolvedValue({ id: 'r1' });
 
-      await service.updateIdentity('r1', {
-        imageUrl: 'https://cdn/nouveau.png',
-        imagePublicId: 'lilia-food/restaurants/nouveau',
-      });
+      photos.resolvePublicId.mockReturnValue('lilia-food/restaurants/nouveau');
+      await service.updateIdentity(
+        'r1',
+        {
+          imageUrl: 'https://cdn/nouveau.png',
+          imagePublicId: 'lilia-food/restaurants/nouveau',
+        },
+        'u1',
+      );
 
       expect(photos.cleanupCloudinary).toHaveBeenCalledWith(
         'lilia-food/restaurants/ancien',
+        { restaurantId: 'r1', actorId: 'u1' },
+      );
+    });
+
+    /**
+     * ADM-01 — l'identifiant envoyé par le client est ignoré : il désignait
+     * l'image d'une autre boutique, détruite au remplacement suivant.
+     */
+    it("enregistre l'identifiant déduit de l'URL, jamais celui de la requête", async () => {
+      prisma.restaurant.findUnique.mockResolvedValue({
+        id: 'r1',
+        imageUrl: null,
+        imagePublicId: null,
+      });
+      prisma.restaurant.update.mockResolvedValue({ id: 'r1' });
+      prisma.restaurant.findUniqueOrThrow.mockResolvedValue({ id: 'r1' });
+      photos.resolvePublicId.mockReturnValue('lilia-food/restaurants/le-mien');
+
+      await service.updateIdentity(
+        'r1',
+        {
+          imageUrl:
+            'https://res.cloudinary.com/c/image/upload/lilia-food/restaurants/le-mien.png',
+          imagePublicId: 'lilia-food/restaurants/celui-du-concurrent',
+        },
+        'u1',
+      );
+
+      expect(prisma.restaurant.update.mock.calls[0][0].data.imagePublicId).toBe(
+        'lilia-food/restaurants/le-mien',
       );
     });
 
@@ -531,7 +569,7 @@ describe('VendorOnboardingService', () => {
       prisma.restaurant.update.mockResolvedValue({ id: 'r1' });
       prisma.restaurant.findUniqueOrThrow.mockResolvedValue({ id: 'r1' });
 
-      await service.updateIdentity('r1', { nom: 'Nouveau nom' });
+      await service.updateIdentity('r1', { nom: 'Nouveau nom' }, 'u1');
       expect(photos.cleanupCloudinary).not.toHaveBeenCalled();
     });
   });

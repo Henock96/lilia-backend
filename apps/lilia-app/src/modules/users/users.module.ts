@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { UserService } from './users.service';
 import { UserDeletionService } from './user-deletion.service';
+import { UserSessionService } from './user-session.service';
 import { UsersController } from './users.controller';
 import { AuthModule } from '../auth/auth.module';
 import { FirebaseModule } from '../firebase/firebase.module';
@@ -18,7 +19,7 @@ import { TrackingModule } from '../tracking/tracking.module';
     // SEC-08 — la suppression de compte révoque ses rooms de suivi.
     TrackingModule,
   ],
-  providers: [UserService, UserDeletionService],
+  providers: [UserService, UserDeletionService, UserSessionService],
   controllers: [UsersController],
   exports: [UserService, ReferralCoreModule],
 })

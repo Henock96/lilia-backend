@@ -85,7 +85,8 @@ export class VendorPhotosService {
         data: {
           restaurantId: dto.restaurantId,
           url: dto.url,
-          publicId: dto.publicId ?? null,
+          // ADM-01 — déduit de l'URL, jamais repris de la requête.
+          publicId: this.common.resolvePublicId(dto.url),
           alt: dto.alt ?? null,
           isCover: dto.isCover ?? false,
         },
@@ -133,7 +134,10 @@ export class VendorPhotosService {
     await this.common.promoteNextCover('vendorPhoto', {
       restaurantId: photo.restaurantId,
     });
-    await this.common.cleanupCloudinary(photo.publicId);
+    await this.common.cleanupCloudinary(photo.publicId, {
+      restaurantId: photo.restaurantId,
+      actorId: user.id,
+    });
     return { success: true };
   }
 

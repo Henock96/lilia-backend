@@ -8,7 +8,11 @@ describe('UsersController — le ban programmé ne sort pas vers le compte visé
   const userService = {
     updateUser: jest.fn(),
   };
-  const controller = new UsersController(userService as never, {} as never);
+  const controller = new UsersController(
+    userService as never,
+    {} as never,
+    {} as never,
+  );
   const user = {
     id: 'u1',
     nom: 'Livreur A',

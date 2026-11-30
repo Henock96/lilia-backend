@@ -85,7 +85,8 @@ export class MenuImagesService {
         data: {
           menuDuJourId: dto.menuDuJourId,
           url: dto.url,
-          publicId: dto.publicId ?? null,
+          // ADM-01 — déduit de l'URL, jamais repris de la requête.
+          publicId: this.common.resolvePublicId(dto.url),
           alt: dto.alt ?? null,
           isCover: dto.isCover ?? false,
         },
@@ -127,13 +128,19 @@ export class MenuImagesService {
   async remove(id: string, user: { id: string; role: string }) {
     const image = await this.prisma.menuImage.findUnique({ where: { id } });
     if (!image) throw new NotFoundException('Image introuvable');
-    await this.assertMenuOwnership(image.menuDuJourId, user);
+    const restaurantId = await this.assertMenuOwnership(
+      image.menuDuJourId,
+      user,
+    );
 
     await this.prisma.menuImage.delete({ where: { id } });
     await this.common.promoteNextCover('menuImage', {
       menuDuJourId: image.menuDuJourId,
     });
-    await this.common.cleanupCloudinary(image.publicId);
+    await this.common.cleanupCloudinary(image.publicId, {
+      restaurantId,
+      actorId: user.id,
+    });
     return { success: true };
   }
 

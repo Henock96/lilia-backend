@@ -1,4 +1,8 @@
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AdminCapability } from '@prisma/client';
 
@@ -79,14 +83,69 @@ describe('AdminSecurityGuard', () => {
     });
   });
 
-  it('admin avec la capacité, MFA éteinte : autorisé, aucun appel Firebase', async () => {
+  it('admin avec la capacité, MFA éteinte : autorisé, jeton revérifié (ADM-08)', async () => {
     await expect(
       build({
         capability: 'FINANCE_EXECUTE',
         capabilities: ['FINANCE_EXECUTE'],
       })(),
     ).resolves.toBe(true);
-    expect(verifyIdToken).not.toHaveBeenCalled();
+    expect(verifyIdToken).toHaveBeenCalledWith('tok', true);
+  });
+
+  /**
+   * ADM-08 (audit admin du 29/11/2026) — la révocation (déconnexion, ban)
+   * ne valait que pour les gestes FINANCE_* avec MFA : un jeton intercepté
+   * ouvrait le reste de `/admin/*` jusqu'à son expiration.
+   */
+  describe('révocation (ADM-08)', () => {
+    const support = {
+      capability: 'SUPPORT' as const,
+      capabilities: ['SUPPORT' as const],
+    };
+
+    it('toute route à capacité : checkRevoked, même MFA éteinte', async () => {
+      await expect(build(support)()).resolves.toBe(true);
+      expect(verifyIdToken).toHaveBeenCalledWith('tok', true);
+    });
+
+    it.each([
+      'auth/id-token-revoked',
+      'auth/id-token-expired',
+      'auth/user-disabled',
+    ])('%s : 401 TOKEN_REVOKED', async (code) => {
+      verifyIdToken.mockRejectedValue(Object.assign(new Error(code), { code }));
+      await expect(build(support)()).rejects.toMatchObject({
+        constructor: UnauthorizedException,
+        message: 'TOKEN_REVOKED',
+      });
+    });
+
+    it('Firebase injoignable : 503, la session n’est pas déclarée révoquée', async () => {
+      verifyIdToken.mockRejectedValue(
+        Object.assign(new Error('timeout'), { code: 'app/network-timeout' }),
+      );
+      await expect(build(support)()).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+      await expect(build(support)()).rejects.toMatchObject({
+        response: { code: 'SESSION_CHECK_UNAVAILABLE' },
+      });
+    });
+
+    it('capacité refusée : 403 avant tout appel Firebase', async () => {
+      await expect(
+        build({ capability: 'FINANCE_EXECUTE', capabilities: ['SUPPORT'] })(),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(verifyIdToken).not.toHaveBeenCalled();
+    });
+
+    it('RESTAURATEUR sur une route partagée : pas d’appel Firebase', async () => {
+      await expect(
+        build({ capability: 'SUPPORT', role: 'RESTAURATEUR' })(),
+      ).resolves.toBe(true);
+      expect(verifyIdToken).not.toHaveBeenCalled();
+    });
   });
 
   describe('MFA allumée', () => {
@@ -128,7 +187,9 @@ describe('AdminSecurityGuard', () => {
     });
 
     it('jeton révoqué : 401', async () => {
-      verifyIdToken.mockRejectedValue(new Error('revoked'));
+      verifyIdToken.mockRejectedValue(
+        Object.assign(new Error('revoked'), { code: 'auth/id-token-revoked' }),
+      );
       await expect(
         build({
           ...cap,
@@ -202,6 +263,58 @@ describe('AdminSecurityGuard', () => {
       await expect(
         build({ secondFactor: true, mfa: true, token: {} })(),
       ).resolves.toBe(true);
+    });
+  });
+
+  /**
+   * ADM-05 (audit admin du 29/11/2026) — deux interrupteurs éteints en
+   * production laissaient un mot de passe ADMIN suffire, sans que rien ne le
+   * dise.
+   */
+  describe('signalement au démarrage (ADM-05)', () => {
+    function guardWith(env: Record<string, string | boolean | undefined>) {
+      const guard = new AdminSecurityGuard(
+        {} as Reflector,
+        firebase as never,
+        { get: (k: string) => env[k] } as never,
+      );
+      const error = jest
+        .spyOn(
+          (guard as unknown as { logger: { error: (msg: string) => void } })
+            .logger,
+          'error',
+        )
+        .mockImplementation(() => undefined);
+      return { guard, error };
+    }
+
+    it('nomme chaque interrupteur éteint en production', () => {
+      const { guard, error } = guardWith({
+        NODE_ENV: 'production',
+        ADMIN_MFA_REQUIRED: true,
+        ADMIN_SECOND_FACTOR_ENFORCED: false,
+      });
+      guard.onModuleInit();
+      expect(error).toHaveBeenCalledTimes(1);
+      const message = error.mock.calls[0][0];
+      expect(message).toContain('ADMIN_SECOND_FACTOR_ENFORCED');
+      expect(message).not.toContain('ADMIN_MFA_REQUIRED');
+    });
+
+    it('se tait quand les deux sont allumés', () => {
+      const { guard, error } = guardWith({
+        NODE_ENV: 'production',
+        ADMIN_MFA_REQUIRED: 'true',
+        ADMIN_SECOND_FACTOR_ENFORCED: true,
+      });
+      guard.onModuleInit();
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it('se tait hors production', () => {
+      const { guard, error } = guardWith({ NODE_ENV: 'development' });
+      guard.onModuleInit();
+      expect(error).not.toHaveBeenCalled();
     });
   });
 });

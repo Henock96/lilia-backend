@@ -358,6 +358,8 @@
             "type": "string"
           },
           "publicId": {
+            "deprecated": true,
+            "description": "Ignoré — déduit de `url` par le serveur",
             "type": "string"
           },
           "url": {
@@ -398,6 +400,8 @@
             "type": "string"
           },
           "publicId": {
+            "deprecated": true,
+            "description": "Ignoré — déduit de `url` par le serveur",
             "type": "string"
           },
           "url": {
@@ -550,7 +554,8 @@
             "type": "boolean"
           },
           "publicId": {
-            "description": "Cloudinary public_id pour cleanup",
+            "deprecated": true,
+            "description": "Ignoré — déduit de `url` par le serveur",
             "type": "string"
           },
           "restaurantId": {
@@ -13191,6 +13196,20 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Users"
+        ]
+      }
+    },
+    "/users/me/logout": {
+      "post": {
+        "operationId": "UsersController_logout",
+        "parameters": [],
         "responses": {
           "200": {
             "description": ""

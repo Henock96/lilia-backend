@@ -106,7 +106,7 @@ export class VendorOnboardingController {
     @CurrentUser() caller: User,
   ) {
     await this.access.verifyOwnership(id, caller.firebaseUid);
-    return this.onboarding.updateIdentity(id, dto);
+    return this.onboarding.updateIdentity(id, dto, caller.id);
   }
 
   @Patch(':id/location')

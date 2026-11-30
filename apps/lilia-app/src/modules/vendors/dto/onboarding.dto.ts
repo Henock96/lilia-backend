@@ -117,9 +117,10 @@ export class UpdateVendorIdentityDto {
   imageUrl?: string;
 
   /**
-   * `public_id` Cloudinary retourné par le même appel. Le fournir permet de
-   * supprimer l'image précédente au remplacement ; l'omettre laisse une
-   * orpheline, ce que les fronts évitent en transmettant les deux.
+   * Accepté pour les applications installées qui l'envoient encore, puis
+   * **ignoré** : le serveur déduit l'identifiant Cloudinary de `imageUrl`
+   * (ADM-01, audit du 29/11/2026). Repris tel quel, il permettait de faire
+   * détruire l'image d'une autre boutique au remplacement suivant du logo.
    */
   @IsOptional()
   @IsString()

@@ -17,6 +17,7 @@ import {
 } from '@prisma/client';
 import { generateHandoverCode } from './delivery-handover';
 import { projectDeliveryForDriver } from './delivery-driver-projection';
+import { projectDeliveryForVendor } from './delivery-vendor-projection';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
 import { PrismaService } from '../../prisma/prisma.service';
@@ -114,6 +115,17 @@ export class DeliveryAssignmentService {
         code: 'DRIVER_ASSIGNMENT_OPERATOR_ONLY',
       });
     }
+  }
+
+  /**
+   * Le vendeur peut-il encore choisir un livreur ? Mêmes portes que
+   * l'assignation elle-même (`assertVendorMayAssign` puis
+   * `assertManualAssignmentOpen`), appliquées à la **lecture** de la liste
+   * (ADM-04) : une liste qu'on ne peut pas utiliser n'a pas à être servie.
+   */
+  async assertVendorMayPickDriver(): Promise<void> {
+    await this.assertVendorMayAssign(false);
+    await this.assertManualAssignmentOpen(this.prisma);
   }
 
   /**
@@ -555,7 +567,12 @@ export class DeliveryAssignmentService {
     );
 
     return {
-      data: updated,
+      // ADM-02 — `order: true` part brut : téléphone, adresse et GPS du
+      // client, rémunération du livreur. Le vendeur reçoit la projection des
+      // lectures ; seul l'ADMIN voit la ligne entière.
+      data: isAdmin
+        ? updated
+        : await projectDeliveryForVendor(this.prisma, updated),
       message: previousDelivererId
         ? 'Livreur réassigné — le précédent a été libéré'
         : 'Livreur assigné avec succès',

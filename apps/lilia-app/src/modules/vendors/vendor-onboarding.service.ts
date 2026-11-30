@@ -224,7 +224,11 @@ export class VendorOnboardingService {
 
   // ─── Étapes 2 à 7 — configuration ──────────────────────────────────────────
 
-  async updateIdentity(restaurantId: string, dto: UpdateVendorIdentityDto) {
+  async updateIdentity(
+    restaurantId: string,
+    dto: UpdateVendorIdentityDto,
+    actorId: string,
+  ) {
     const current = await this.getOrThrow(restaurantId);
 
     const data: Prisma.RestaurantUpdateInput = {};
@@ -233,9 +237,16 @@ export class VendorOnboardingService {
       data.description = dto.description.trim() || null;
     if (dto.phone !== undefined) data.phone = dto.phone.trim();
     if (dto.email !== undefined) data.email = dto.email.trim() || null;
+    // ADM-01 — l'identifiant Cloudinary du logo se déduit de son URL. Repris
+    // de la requête, il permettait de faire détruire, au changement de logo
+    // suivant, l'image de n'importe quelle autre boutique.
+    const nextPublicId =
+      dto.imageUrl !== undefined
+        ? this.photos.resolvePublicId(dto.imageUrl.trim())
+        : undefined;
     if (dto.imageUrl !== undefined) {
       data.imageUrl = dto.imageUrl.trim() || null;
-      data.imagePublicId = dto.imagePublicId?.trim() || null;
+      data.imagePublicId = nextPublicId ?? null;
     }
 
     const updated = await this.prisma.restaurant.update({
@@ -249,9 +260,12 @@ export class VendorOnboardingService {
     if (
       dto.imageUrl !== undefined &&
       current.imagePublicId &&
-      current.imagePublicId !== dto.imagePublicId
+      current.imagePublicId !== nextPublicId
     ) {
-      await this.photos.cleanupCloudinary(current.imagePublicId);
+      await this.photos.cleanupCloudinary(current.imagePublicId, {
+        restaurantId,
+        actorId,
+      });
     }
 
     if (dto.specialties)

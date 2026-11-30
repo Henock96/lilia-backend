@@ -9,6 +9,7 @@ import { ACTIVE_DELIVERY_STATUSES } from './delivery-statuses';
 import { projectDeliveryForClient } from './delivery-client-projection';
 import { projectDeliveryForDriver } from './delivery-driver-projection';
 import { projectOrdersForVendor } from '../orders/vendor-order-projection';
+import { stripDriverEconomics } from './delivery-vendor-projection';
 import { DeliveryAssignmentLogService } from './delivery-assignment-log.service';
 
 /**
@@ -126,14 +127,18 @@ export class DeliveryQueryService {
       this.prisma.delivery.count({ where }),
     ]);
 
-    // Lot C (D2) — route vendeur : la commande sans son client.
+    // Lot C (D2) — route vendeur : la commande sans son client, et la course
+    // sans la rémunération du livreur (ADM-03).
     const orders = await projectOrdersForVendor(
       this.prisma,
       deliveries.map((d) => d.order),
     );
 
     return {
-      data: deliveries.map((d, i) => ({ ...d, order: orders[i] })),
+      data: deliveries.map((d, i) => ({
+        ...stripDriverEconomics(d),
+        order: orders[i],
+      })),
       meta: {
         total,
         page,
@@ -358,9 +363,10 @@ export class DeliveryQueryService {
       viewer === 'CLIENT'
         ? projectDeliveryForClient(delivery)
         : viewer === 'VENDOR'
-          ? {
-              ...delivery,
-              // Lot C (D2) — le vendeur ne voit pas le client.
+          ? // Lot C (D2) — le vendeur ne voit pas le client ; ADM-03 — ni
+            // la rémunération du livreur.
+            {
+              ...stripDriverEconomics(delivery),
               order: (
                 await projectOrdersForVendor(this.prisma, [delivery.order])
               )[0],

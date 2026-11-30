@@ -4,7 +4,9 @@ import {
   ForbiddenException,
   Injectable,
   Logger,
+  OnModuleInit,
   Optional,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -16,8 +18,26 @@ import { REQUIRE_CAPABILITY_KEY } from '../decorators/require-capability.decorat
 import { REQUIRE_SECOND_FACTOR_KEY } from '../decorators/require-second-factor.decorator';
 import { AuthenticatedRequest } from '../types/authenticated-request.interface';
 
+/** Interrupteurs qui protègent un compte ADMIN volé (ADM-05). */
+export const ADMIN_PROTECTION_SWITCHES = [
+  'ADMIN_MFA_REQUIRED',
+  'ADMIN_SECOND_FACTOR_ENFORCED',
+] as const;
+
 /** Âge maximal de la dernière authentification pour un geste FINANCE_* (R-08.2). */
 export const FINANCE_STEP_UP_MINUTES = 15;
+
+/**
+ * Codes Firebase qui disent « ce jeton ne vaut plus » (ADM-08). Le jeton a pu
+ * expirer entre `FirebaseAuthGuard` et ici, ou le compte être désactivé (ban).
+ */
+const REVOKED_TOKEN_CODES: readonly string[] = [
+  'auth/id-token-revoked',
+  'auth/id-token-expired',
+  'auth/user-disabled',
+  'auth/user-not-found',
+  'auth/argument-error',
+];
 
 const MFA_CAPABILITIES: readonly AdminCapability[] = [
   AdminCapability.FINANCE_EXECUTE,
@@ -37,11 +57,16 @@ const MFA_CAPABILITIES: readonly AdminCapability[] = [
  *     TOTP activé dans Firebase et les admins enrôlés :
  *     - second facteur présent dans le jeton (403 `MFA_REQUIRED`) ;
  *     - pour `FINANCE_*`, authentification de moins de 15 min
- *       (401 `MFA_STEP_UP_REQUIRED`) et jeton non révoqué (R-08.3 :
- *       `checkRevoked`, un appel Firebase — sur ces routes seulement).
+ *       (401 `MFA_STEP_UP_REQUIRED`) ;
+ *  3. **révocation** (ADM-08, audit admin du 29/11/2026) : jeton revérifié
+ *     avec `checkRevoked` sur **toute** route à capacité — c'est-à-dire tout
+ *     `/admin/*` classé. La déconnexion d'un ADMIN révoque ses jetons
+ *     (`POST /users/me/logout`) ; sans cette vérification, un jeton
+ *     intercepté restait utilisable jusqu'à 1 h. Un appel Firebase par
+ *     requête ADMIN, sur un trafic de quelques opérateurs.
  */
 @Injectable()
-export class AdminSecurityGuard implements CanActivate {
+export class AdminSecurityGuard implements CanActivate, OnModuleInit {
   private readonly logger = new Logger(AdminSecurityGuard.name);
 
   constructor(
@@ -79,9 +104,17 @@ export class AdminSecurityGuard implements CanActivate {
       });
     }
 
-    if (!this.mfaRequired() || !MFA_CAPABILITIES.includes(capability)) {
-      return true;
+    if (this.mfaRequired() && MFA_CAPABILITIES.includes(capability)) {
+      this.checkMfa(request, capability);
     }
+    await this.assertNotRevoked(request);
+    return true;
+  }
+
+  private checkMfa(
+    request: AuthenticatedRequest,
+    capability: AdminCapability,
+  ): void {
     const token = request.firebaseUser as
       | { firebase?: { sign_in_second_factor?: string }; auth_time?: number }
       | undefined;
@@ -100,14 +133,35 @@ export class AdminSecurityGuard implements CanActivate {
           code: 'MFA_STEP_UP_REQUIRED',
         });
       }
-      const raw = request.headers.authorization?.split(' ')[1];
-      try {
-        await this.firebase.getAuth().verifyIdToken(raw ?? '', true);
-      } catch {
+    }
+  }
+
+  /**
+   * ADM-08 — un jeton émis avant la révocation (déconnexion, ban) est refusé.
+   *
+   * Fermé par défaut, mais sans confondre les causes : une révocation est un
+   * 401 `TOKEN_REVOKED` (« reconnectez-vous ») ; un Firebase injoignable est
+   * un 503 — le traiter en 401 déconnecterait tous les opérateurs au premier
+   * incident réseau, alors que leur session est intacte.
+   */
+  private async assertNotRevoked(request: AuthenticatedRequest): Promise<void> {
+    const raw = request.headers.authorization?.split(' ')[1];
+    try {
+      await this.firebase.getAuth().verifyIdToken(raw ?? '', true);
+    } catch (err) {
+      const code = (err as { code?: string }).code ?? '';
+      if (REVOKED_TOKEN_CODES.includes(code)) {
         throw new UnauthorizedException('TOKEN_REVOKED');
       }
+      this.logger.warn(
+        `Vérification de révocation impossible : ${code || 'erreur inconnue'}`,
+      );
+      throw new ServiceUnavailableException({
+        message:
+          'Vérification de la session indisponible. Réessayez dans un instant.',
+        code: 'SESSION_CHECK_UNAVAILABLE',
+      });
     }
-    return true;
   }
 
   /**
@@ -136,6 +190,25 @@ export class AdminSecurityGuard implements CanActivate {
         'Reconnectez-vous avec votre code de double authentification pour faire ce geste.',
       code: 'MFA_SESSION_REQUIRED',
     });
+  }
+
+  /**
+   * ADM-05 (audit admin du 29/11/2026) — la protection d'un compte ADMIN volé
+   * tient à deux interrupteurs, éteints par défaut, et rien ne disait en
+   * production qu'ils l'étaient. Pas d'échec de démarrage : allumer
+   * `ADMIN_SECOND_FACTOR_ENFORCED` suppose les apps à jour, et faire tomber
+   * l'API pour le rappeler serait pire que le risque. Une erreur journalisée
+   * à chaque démarrage, nommant ce qui manque.
+   */
+  onModuleInit(): void {
+    if (this.config?.get<string>('NODE_ENV') !== 'production') return;
+    const off = ADMIN_PROTECTION_SWITCHES.filter((name) => !this.flag(name));
+    if (off.length > 0) {
+      this.logger.error(
+        `Protection des comptes ADMIN incomplète en production : ${off.join(', ')} ` +
+          '≠ true. Un mot de passe administrateur suffit alors aux gestes concernés.',
+      );
+    }
   }
 
   private mfaRequired(): boolean {

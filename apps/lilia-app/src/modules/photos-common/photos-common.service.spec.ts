@@ -15,12 +15,16 @@ describe('PhotosCommonService', () => {
 
   beforeEach(() => {
     prismaMock = {
-      restaurant: { findUnique: jest.fn() },
+      restaurant: { findUnique: jest.fn(), count: jest.fn() },
       vendorPhoto: { count: jest.fn(), updateMany: jest.fn() },
       productImage: { count: jest.fn(), updateMany: jest.fn() },
       menuImage: { count: jest.fn(), updateMany: jest.fn() },
     };
-    cloudinaryMock = { deleteImage: jest.fn() };
+    cloudinaryMock = {
+      deleteImage: jest.fn(),
+      uploaderOf: jest.fn(),
+      extractPublicId: jest.fn(),
+    };
     service = new PhotosCommonService(
       prismaMock as PrismaService,
       cloudinaryMock as CloudinaryService,
@@ -89,28 +93,91 @@ describe('PhotosCommonService', () => {
     });
   });
 
+  /**
+   * ADM-01 (audit admin du 29/11/2026) — la destruction se fait avec la clé
+   * d'administration de la plateforme. Un vendeur créait une photo sur SA
+   * boutique avec le `publicId` d'un concurrent, la supprimait, et l'image du
+   * concurrent disparaissait. La destruction exige maintenant que l'image ne
+   * soit plus référencée et qu'elle ait été déposée par la boutique ou par
+   * l'auteur de la suppression.
+   */
   describe('cleanupCloudinary', () => {
+    const scope = { restaurantId: 'r_1', actorId: 'u_actor' };
+    const ID = 'lilia-food/restaurants/abc123';
+
+    beforeEach(() => {
+      prismaMock.vendorPhoto.count.mockResolvedValue(0);
+      prismaMock.productImage.count.mockResolvedValue(0);
+      prismaMock.menuImage.count.mockResolvedValue(0);
+      prismaMock.restaurant.count.mockResolvedValue(0);
+      prismaMock.restaurant.findUnique.mockResolvedValue({ ownerId: 'u_owner' });
+      cloudinaryMock.deleteImage.mockResolvedValue(undefined);
+    });
+
     it('no-op si publicId est null', async () => {
-      await service.cleanupCloudinary(null);
+      await service.cleanupCloudinary(null, scope);
       expect(cloudinaryMock.deleteImage).not.toHaveBeenCalled();
     });
 
     it('no-op si publicId est undefined', async () => {
-      await service.cleanupCloudinary(undefined);
+      await service.cleanupCloudinary(undefined, scope);
       expect(cloudinaryMock.deleteImage).not.toHaveBeenCalled();
     });
 
-    it('appelle deleteImage si publicId présent', async () => {
-      cloudinaryMock.deleteImage.mockResolvedValue(undefined);
-      await service.cleanupCloudinary('lilia-food/restaurants/abc123');
-      expect(cloudinaryMock.deleteImage).toHaveBeenCalledWith('lilia-food/restaurants/abc123');
+    it('détruit une image déposée par le propriétaire de la boutique', async () => {
+      cloudinaryMock.uploaderOf.mockResolvedValue('u_owner');
+      await service.cleanupCloudinary(ID, scope);
+      expect(cloudinaryMock.deleteImage).toHaveBeenCalledWith(ID);
+    });
+
+    it("détruit une image déposée par l'auteur de la suppression (ADMIN)", async () => {
+      cloudinaryMock.uploaderOf.mockResolvedValue('u_actor');
+      await service.cleanupCloudinary(ID, scope);
+      expect(cloudinaryMock.deleteImage).toHaveBeenCalledWith(ID);
+    });
+
+    it("ne détruit PAS l'image d'une autre boutique (attaque ADM-01)", async () => {
+      cloudinaryMock.uploaderOf.mockResolvedValue('u_concurrent');
+      await service.cleanupCloudinary(ID, scope);
+      expect(cloudinaryMock.deleteImage).not.toHaveBeenCalled();
+    });
+
+    it('ne détruit rien quand le déposant est inconnu (image ancienne)', async () => {
+      cloudinaryMock.uploaderOf.mockResolvedValue(null);
+      await service.cleanupCloudinary(ID, scope);
+      expect(cloudinaryMock.deleteImage).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['une photo de vitrine', 'vendorPhoto'],
+      ['une image produit', 'productImage'],
+      ['une image de menu', 'menuImage'],
+    ])('ne détruit rien si %s la référence encore', async (_l, table) => {
+      prismaMock[table].count.mockResolvedValue(1);
+      cloudinaryMock.uploaderOf.mockResolvedValue('u_owner');
+      await service.cleanupCloudinary(ID, scope);
+      expect(cloudinaryMock.deleteImage).not.toHaveBeenCalled();
+    });
+
+    it("ne détruit rien si c'est le logo d'une boutique", async () => {
+      prismaMock.restaurant.count.mockResolvedValue(1);
+      cloudinaryMock.uploaderOf.mockResolvedValue('u_owner');
+      await service.cleanupCloudinary(ID, scope);
+      expect(cloudinaryMock.deleteImage).not.toHaveBeenCalled();
     });
 
     it('avale silencieusement les erreurs Cloudinary', async () => {
+      cloudinaryMock.uploaderOf.mockResolvedValue('u_owner');
       cloudinaryMock.deleteImage.mockRejectedValue(new Error('Cloudinary down'));
-      await expect(
-        service.cleanupCloudinary('lilia-food/restaurants/abc123'),
-      ).resolves.toBeUndefined();
+      await expect(service.cleanupCloudinary(ID, scope)).resolves.toBeUndefined();
+    });
+  });
+
+  describe('resolvePublicId', () => {
+    it("délègue à l'extraction stricte du service Cloudinary", () => {
+      cloudinaryMock.extractPublicId.mockReturnValue('lilia-food/products/x');
+      expect(service.resolvePublicId('https://res.cloudinary.com/c/image/upload/lilia-food/products/x.jpg'))
+        .toBe('lilia-food/products/x');
     });
   });
 });

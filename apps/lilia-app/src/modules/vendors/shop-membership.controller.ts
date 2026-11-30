@@ -8,6 +8,7 @@ import {
   Post,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { AdminCapability, User } from '@prisma/client';
 import { IsEmail, IsIn, IsString, MaxLength, MinLength } from 'class-validator';
 
@@ -60,6 +61,12 @@ export class ShopMembershipController {
   @Post()
   @ApiOperation({ summary: 'Ajouter un membre (compte vendeur existant)' })
   @RequireCapability(AdminCapability.USER_ROLES)
+  // ADM-06 — chaque appel désigne un compte par son e-mail : borné, comme
+  // toute route qui prend un identifiant devinable.
+  @Throttle({
+    short: { limit: 2, ttl: 1000 },
+    long: { limit: 10, ttl: 60_000 },
+  })
   add(
     @Param('restaurantId') restaurantId: string,
     @Body() dto: AddShopMemberDto,

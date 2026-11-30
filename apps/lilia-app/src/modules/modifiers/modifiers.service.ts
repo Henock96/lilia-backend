@@ -271,6 +271,20 @@ export class ModifiersService {
   ) {
     const target = await this.writeTarget(firebaseUid, role, restaurantId);
 
+    // ADM-12 (audit admin du 29/11/2026) — le premier verrou ci-dessous
+    // portait sur les attaches du groupe AVANT que `lockGroup` ne vérifie
+    // qu'il appartient à la boutique : un vendeur pouvait verrouiller, le
+    // temps d'une transaction, les attaches du groupe d'un autre. L'ordre des
+    // verrous reste celui des autres écritures (pas d'interblocage) ; c'est le
+    // contrôle d'appartenance qui passe devant, sans verrou — `restaurantId`
+    // d'un groupe ne change jamais.
+    const owned = await this.prisma.modifierGroup.count({
+      where: { id: groupId, restaurantId: target.id, deletedAt: null },
+    });
+    if (owned === 0) {
+      throw new NotFoundException("Groupe d'options introuvable.");
+    }
+
     const outcome = await this.prisma.$transaction(async (tx) => {
       // Ordre : attaches → groupe → options → lignes de panier.
       await tx.$queryRaw`
