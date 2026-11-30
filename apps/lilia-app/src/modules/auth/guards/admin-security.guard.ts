@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   Logger,
+  OnModuleInit,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -15,6 +16,12 @@ import { FirebaseService } from '../../firebase/firebase.service';
 import { REQUIRE_CAPABILITY_KEY } from '../decorators/require-capability.decorator';
 import { REQUIRE_SECOND_FACTOR_KEY } from '../decorators/require-second-factor.decorator';
 import { AuthenticatedRequest } from '../types/authenticated-request.interface';
+
+/** Interrupteurs qui protègent un compte ADMIN volé (ADM-05). */
+export const ADMIN_PROTECTION_SWITCHES = [
+  'ADMIN_MFA_REQUIRED',
+  'ADMIN_SECOND_FACTOR_ENFORCED',
+] as const;
 
 /** Âge maximal de la dernière authentification pour un geste FINANCE_* (R-08.2). */
 export const FINANCE_STEP_UP_MINUTES = 15;
@@ -41,7 +48,7 @@ const MFA_CAPABILITIES: readonly AdminCapability[] = [
  *       `checkRevoked`, un appel Firebase — sur ces routes seulement).
  */
 @Injectable()
-export class AdminSecurityGuard implements CanActivate {
+export class AdminSecurityGuard implements CanActivate, OnModuleInit {
   private readonly logger = new Logger(AdminSecurityGuard.name);
 
   constructor(
@@ -136,6 +143,25 @@ export class AdminSecurityGuard implements CanActivate {
         'Reconnectez-vous avec votre code de double authentification pour faire ce geste.',
       code: 'MFA_SESSION_REQUIRED',
     });
+  }
+
+  /**
+   * ADM-05 (audit admin du 29/11/2026) — la protection d'un compte ADMIN volé
+   * tient à deux interrupteurs, éteints par défaut, et rien ne disait en
+   * production qu'ils l'étaient. Pas d'échec de démarrage : allumer
+   * `ADMIN_SECOND_FACTOR_ENFORCED` suppose les apps à jour, et faire tomber
+   * l'API pour le rappeler serait pire que le risque. Une erreur journalisée
+   * à chaque démarrage, nommant ce qui manque.
+   */
+  onModuleInit(): void {
+    if (this.config?.get<string>('NODE_ENV') !== 'production') return;
+    const off = ADMIN_PROTECTION_SWITCHES.filter((name) => !this.flag(name));
+    if (off.length > 0) {
+      this.logger.error(
+        `Protection des comptes ADMIN incomplète en production : ${off.join(', ')} ` +
+          '≠ true. Un mot de passe administrateur suffit alors aux gestes concernés.',
+      );
+    }
   }
 
   private mfaRequired(): boolean {

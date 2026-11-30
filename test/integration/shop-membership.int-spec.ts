@@ -209,6 +209,35 @@ describeIfDb('Membres de boutique (PostgreSQL réel)', () => {
         email: 'c@t.local',
         role: 'STAFF',
       }),
+    ).rejects.toMatchObject({ response: { code: 'MEMBER_NOT_ELIGIBLE' } });
+  });
+
+  /**
+   * ADM-06 (audit admin du 29/11/2026) — un vendeur ne distingue plus un
+   * e-mail inconnu d'un compte non vendeur : la route n'est plus un oracle.
+   */
+  it('au vendeur : même réponse pour un e-mail inconnu et un non-vendeur', async () => {
+    const attempt = (email: string) =>
+      members
+        .add({ id: OWNER_A.id, role: 'RESTAURATEUR' }, 'shop-a', {
+          email,
+          role: 'STAFF',
+        })
+        .catch((e: { getStatus(): number; getResponse(): unknown }) => ({
+          status: e.getStatus(),
+          body: e.getResponse(),
+        }));
+    expect(await attempt('personne@t.local')).toEqual(
+      await attempt('c@t.local'),
+    );
+  });
+
+  it("à l'ADMIN : le détail reste, pour le support", async () => {
+    await expect(
+      members.add({ id: 'admin-x', role: 'ADMIN' }, 'shop-a', {
+        email: 'c@t.local',
+        role: 'STAFF',
+      }),
     ).rejects.toMatchObject({ response: { code: 'MEMBER_ROLE_REQUIRED' } });
   });
 

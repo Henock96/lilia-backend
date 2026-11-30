@@ -7,6 +7,7 @@ import {
   IsOptional,
   IsString,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
 import { DeliveryPriceMode } from '@prisma/client';
@@ -94,6 +95,7 @@ export class UpdateOpenStatusDto {
 // DTO pour ajouter une spécialité
 export class AddSpecialtyDto {
     @IsString()
+    @MaxLength(60) // ADM-10 — même borne que `UpdateVendorIdentityDto.specialties`
     name: string;
 }
 
@@ -104,21 +106,30 @@ export class AddSpecialtyDto {
 // commission se règle par `PATCH /admin/vendors/:id/commerce`, réservé à
 // l'ADMIN et tracé dans `AdminAuditLog`. `whitelist: true` sur le
 // ValidationPipe global écarte le champ s'il est tout de même envoyé.
+//
+// ADM-10 (audit admin du 29/11/2026) — aucune borne de longueur : mêmes
+// plafonds que `UpdateVendorIdentityDto` / `UpdateVendorLocationDto`, qui
+// écrivent les mêmes colonnes. Le format du téléphone n'est pas imposé ici :
+// des applications installées l'envoient avec des espaces sur cette route.
 export class UpdateRestaurantDto {
     @IsOptional()
     @IsString()
+    @MaxLength(120)
     nom?: string;
 
     @IsOptional()
     @IsString()
+    @MaxLength(300)
     adresse?: string;
 
     @IsOptional()
     @IsString()
+    @MaxLength(30)
     phone?: string;
 
     @IsOptional()
     @IsString()
+    @MaxLength(600)
     imageUrl?: string;
 
     // LIL-127 : pilotage pré-commande (LIL-121) par le vendeur lui-même.

@@ -117,7 +117,8 @@ export class ProductImagesService {
         data: {
           productId: dto.productId,
           url: dto.url,
-          publicId: dto.publicId ?? null,
+          // ADM-01 — déduit de l'URL, jamais repris de la requête.
+          publicId: this.common.resolvePublicId(dto.url),
           alt: dto.alt ?? null,
           isCover: dto.isCover ?? false,
         },
@@ -214,7 +215,10 @@ export class ProductImagesService {
         }
       }
     });
-    await this.common.cleanupCloudinary(image.publicId);
+    await this.common.cleanupCloudinary(image.publicId, {
+      restaurantId,
+      actorId: user.id,
+    });
     this.touchCatalog(restaurantId, 'product.image.removed');
     return { success: true };
   }

@@ -2,7 +2,6 @@
 import {
   Injectable,
   NotFoundException,
-  ForbiddenException,
   BadRequestException,
   Logger,
 } from '@nestjs/common';
@@ -18,6 +17,7 @@ import { MenuCreatedEvent } from '../events/menu-events';
 import { RestaurantAccessService } from '../restaurants/restaurant-access.service';
 import { AdminAuditService } from '../admin-audit/admin-audit.service';
 import { AdminAuditAction } from '@prisma/client';
+import { assertMenuWriteAccess } from './menu-access';
 
 /**
  * Authoring des menus (extrait de MenusService — LIL-141).
@@ -306,12 +306,13 @@ export class MenuCommandService {
       throw new NotFoundException('Menu non trouvé');
     }
 
-    // 2. Vérifier que l'utilisateur est le propriétaire du restaurant
-    if (existingMenu.restaurant.owner.firebaseUid !== firebaseUid) {
-      throw new ForbiddenException(
-        'Vous n\'êtes pas autorisé à modifier ce menu',
-      );
-    }
+    // 2. Propriétaire, ou ADMIN tracé (ADM-13) — même règle qu'à la création.
+    const { onBehalfOf } = await assertMenuWriteAccess(
+      this.prisma,
+      existingMenu,
+      firebaseUid,
+      'Vous n\'êtes pas autorisé à modifier ce menu',
+    );
 
     // 3. Valider les dates si elles sont fournies
     if (dto.dateDebut || dto.dateFin) {
@@ -413,6 +414,20 @@ export class MenuCommandService {
       },
     });
 
+    if (onBehalfOf) {
+      await this.audit.record({
+        actorId: onBehalfOf,
+        action: AdminAuditAction.VENDOR_CATALOG_EDITED,
+        targetType: 'Restaurant',
+        targetId: existingMenu.restaurantId,
+        metadata: {
+          entity: 'MenuDuJour',
+          menuId: existingMenu.id,
+          nom: existingMenu.nom,
+          action: 'update',
+        },
+      });
+    }
     this.touchCatalog(menu.restaurantId, 'menu.updated');
 
     return {

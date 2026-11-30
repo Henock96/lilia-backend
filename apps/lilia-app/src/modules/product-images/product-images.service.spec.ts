@@ -25,6 +25,7 @@ describe('ProductImagesService — sync Product.imageUrl', () => {
     assertUnderMax: jest.Mock;
     demoteOtherCovers: jest.Mock;
     cleanupCloudinary: jest.Mock;
+    resolvePublicId: jest.Mock;
   };
 
   const ADMIN = { id: 'admin-1', role: 'ADMIN' };
@@ -51,6 +52,7 @@ describe('ProductImagesService — sync Product.imageUrl', () => {
       assertUnderMax: jest.fn().mockResolvedValue(undefined),
       demoteOtherCovers: jest.fn().mockResolvedValue(undefined),
       cleanupCloudinary: jest.fn().mockResolvedValue(undefined),
+      resolvePublicId: jest.fn().mockReturnValue(null),
     };
 
     const moduleRef = await Test.createTestingModule({

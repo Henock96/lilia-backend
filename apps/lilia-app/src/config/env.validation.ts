@@ -298,6 +298,13 @@ export const envValidationSchema = Joi.object({
   // ADMIN sensibles (`@RequireSecondFactor`). `false` tant que l'admin web et
   // l'app vendeurs installées ne savent pas traiter `MFA_SESSION_REQUIRED`.
   ADMIN_SECOND_FACTOR_ENFORCED: Joi.boolean().default(false),
+  // F3-08 — `true` exige le second facteur sur les routes de capacité, et une
+  // authentification de moins de 15 min pour les gestes FINANCE_*. Lu par
+  // `AdminSecurityGuard` depuis F3-08 mais absent de ce schéma jusqu'à l'audit
+  // admin du 29/11/2026 (ADM-05) : une valeur mal tapée (« ture ») passait
+  // pour `false` sans un mot. Les deux interrupteurs éteints en production
+  // sont signalés au démarrage (`AdminSecurityGuard.onModuleInit`).
+  ADMIN_MFA_REQUIRED: Joi.boolean().default(false),
   PAWAPAY_PUBLIC_KEY: Joi.string().allow('').optional(),
   PAWAPAY_CALLBACK_IPS: Joi.string().allow('').optional(),
 

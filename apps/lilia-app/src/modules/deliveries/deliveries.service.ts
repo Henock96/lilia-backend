@@ -16,6 +16,7 @@ import {
   handoverCodeMatches,
 } from './delivery-handover';
 import { projectDeliveryForDriver } from './delivery-driver-projection';
+import { projectDeliveryForVendor } from './delivery-vendor-projection';
 import { ORDER_DELIVERED_EVENT } from '../outbox/outbox-events';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CLEARED_DRIVER_ECONOMICS } from './delivery-assignment.service';
@@ -554,11 +555,16 @@ export class DeliveriesService {
 
     return {
       // D-PAY (DEL-002) — route partagée : seul le livreur reçoit la liste
-      // blanche (ni gain, ni économie de la commande).
-      data:
-        user.role === 'LIVREUR' && updated
+      // blanche (ni gain, ni économie de la commande). ADM-02 — le vendeur
+      // recevait la commande brute (téléphone, adresse, GPS du client) : il
+      // reçoit la même projection qu'en lecture. Seul l'ADMIN voit tout.
+      data: !updated
+        ? updated
+        : user.role === 'LIVREUR'
           ? projectDeliveryForDriver(updated)
-          : updated,
+          : user.role === 'ADMIN'
+            ? updated
+            : await projectDeliveryForVendor(this.prisma, updated),
       message: 'Statut de livraison mis à jour',
     };
   }
@@ -578,10 +584,27 @@ export class DeliveriesService {
   }
 
   /**
-   * Récupère les livreurs disponibles
+   * Livreurs assignables.
+   *
+   * ADM-04 (audit admin du 29/11/2026) — la liste partait entière à tout
+   * RESTAURATEUR : nom, téléphone, photo et disponibilité de chaque livreur
+   * de la plateforme, même quand le vendeur ne peut plus assigner personne
+   * (`vendorCanAssignDriver = false`, dispatch FCFS). Le vendeur ne la lit
+   * plus que si l'assignation lui est ouverte, et sans les coordonnées : il
+   * choisit un livreur, il ne constitue pas un annuaire. Une fois la course
+   * assignée, le téléphone du livreur lui revient par la course elle-même.
+   * Clés conservées à `null` : les deux clients les lisent en nullable.
    */
-  async getAvailableDeliverers() {
-    return this.queryService.getAvailableDeliverers();
+  async getAvailableDeliverers(caller: { role: string }) {
+    if (caller.role === 'ADMIN') {
+      return this.queryService.getAvailableDeliverers();
+    }
+    await this.assignmentService.assertVendorMayPickDriver();
+    const result = await this.queryService.getAvailableDeliverers();
+    return {
+      ...result,
+      data: result.data.map((d) => ({ ...d, phone: null, imageUrl: null })),
+    };
   }
 
   async acceptDelivery(deliveryId: string, firebaseUid: string) {

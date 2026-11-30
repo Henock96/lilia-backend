@@ -8,6 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { v2 as cloudinary, UploadApiResponse } from 'cloudinary';
 import { Readable } from 'stream';
+import { LILIA_ASSET_ROOT, publicIdFromUrl } from './cloudinary-asset';
 
 /**
  * Liste blanche des dossiers Cloudinary. Exportée comme valeur (et non plus
@@ -33,8 +34,12 @@ export class CloudinaryService {
   /** Les trois identifiants sont-ils présents ? */
   private readonly configured: boolean;
 
+  /** Nom du cloud : seules ses URL ont un `publicId` destructible (ADM-01). */
+  private readonly cloudName: string | undefined;
+
   constructor(private readonly config: ConfigService) {
     const cloudName = this.config.get<string>('CLOUDINARY_CLOUD_NAME');
+    this.cloudName = cloudName || undefined;
     const apiKey = this.config.get<string>('CLOUDINARY_API_KEY');
     const apiSecret = this.config.get<string>('CLOUDINARY_API_SECRET');
 
@@ -109,16 +114,28 @@ export class CloudinaryService {
      * ne suffit pas — il n'agit qu'à la livraison d'URL transformées, pas sur
      * l'extension de l'original que stockent nos tables.
      */
-    options: { convertTo?: 'jpg' } = {},
+    options: {
+      convertTo?: 'jpg';
+      /**
+       * ADM-01 — compte qui dépose, gardé dans le contexte Cloudinary de
+       * l'image. `PhotosCommonService.cleanupCloudinary` ne détruit une image
+       * que si elle a été déposée par la boutique concernée ou par l'auteur
+       * de la suppression.
+       */
+      uploaderId?: string;
+    } = {},
   ): Promise<UploadApiResponse> {
     this.assertConfigured();
     return new Promise((resolve, reject) => {
       const stream = cloudinary.uploader.upload_stream(
         {
-          folder: `lilia-food/${folder}`,
+          folder: `${LILIA_ASSET_ROOT}/${folder}`,
           public_id: fileName,
           resource_type: 'image',
           ...(options.convertTo && { format: options.convertTo }),
+          ...(options.uploaderId && {
+            context: { uploader: options.uploaderId },
+          }),
           transformation: [
             { width: 1200, height: 1200, crop: 'limit' }, // max dimensions
             { quality: 'auto:good' },                      // compression auto
@@ -149,10 +166,28 @@ export class CloudinaryService {
    * Utile pour supprimer l'ancienne image quand on en upload une nouvelle.
    */
   extractPublicId(imageUrl: string): string | null {
+    // ADM-01 — l'ancienne expression acceptait `lilia-food/…` sur n'importe
+    // quel hôte. Seule une image de CE cloud a un identifiant destructible.
+    return publicIdFromUrl(imageUrl, this.cloudName);
+  }
+
+  /**
+   * Compte qui a déposé l'image (contexte `uploader` posé par `uploadBuffer`),
+   * ou `null` : image antérieure au marquage, déposée hors API, introuvable,
+   * ou Cloudinary injoignable. `null` veut dire « on ne sait pas » — et dans
+   * le doute, l'appelant ne détruit rien.
+   */
+  async uploaderOf(publicId: string): Promise<string | null> {
+    if (!this.configured) return null;
     try {
-      const match = imageUrl.match(/lilia-food\/.*?(?=\.\w+$)/);
-      return match ? match[0] : null;
-    } catch {
+      const res = (await cloudinary.api.resource(publicId)) as {
+        context?: { custom?: Record<string, string> };
+      };
+      return res.context?.custom?.uploader ?? null;
+    } catch (err) {
+      this.logger.warn(
+        `Déposant introuvable pour ${publicId} : ${(err as Error).message}`,
+      );
       return null;
     }
   }

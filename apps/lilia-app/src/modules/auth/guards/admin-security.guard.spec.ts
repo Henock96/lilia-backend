@@ -204,4 +204,56 @@ describe('AdminSecurityGuard', () => {
       ).resolves.toBe(true);
     });
   });
+
+  /**
+   * ADM-05 (audit admin du 29/11/2026) — deux interrupteurs éteints en
+   * production laissaient un mot de passe ADMIN suffire, sans que rien ne le
+   * dise.
+   */
+  describe('signalement au démarrage (ADM-05)', () => {
+    function guardWith(env: Record<string, string | boolean | undefined>) {
+      const guard = new AdminSecurityGuard(
+        {} as Reflector,
+        firebase as never,
+        { get: (k: string) => env[k] } as never,
+      );
+      const error = jest
+        .spyOn(
+          (guard as unknown as { logger: { error: (msg: string) => void } })
+            .logger,
+          'error',
+        )
+        .mockImplementation(() => undefined);
+      return { guard, error };
+    }
+
+    it('nomme chaque interrupteur éteint en production', () => {
+      const { guard, error } = guardWith({
+        NODE_ENV: 'production',
+        ADMIN_MFA_REQUIRED: true,
+        ADMIN_SECOND_FACTOR_ENFORCED: false,
+      });
+      guard.onModuleInit();
+      expect(error).toHaveBeenCalledTimes(1);
+      const message = error.mock.calls[0][0];
+      expect(message).toContain('ADMIN_SECOND_FACTOR_ENFORCED');
+      expect(message).not.toContain('ADMIN_MFA_REQUIRED');
+    });
+
+    it('se tait quand les deux sont allumés', () => {
+      const { guard, error } = guardWith({
+        NODE_ENV: 'production',
+        ADMIN_MFA_REQUIRED: 'true',
+        ADMIN_SECOND_FACTOR_ENFORCED: true,
+      });
+      guard.onModuleInit();
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it('se tait hors production', () => {
+      const { guard, error } = guardWith({ NODE_ENV: 'development' });
+      guard.onModuleInit();
+      expect(error).not.toHaveBeenCalled();
+    });
+  });
 });

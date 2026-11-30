@@ -127,6 +127,9 @@ export class CloudinaryController {
     // Un HEIC stocké tel quel ne s'afficherait ni dans Chrome ni sur Android.
     const result = await this.cloudinaryService.uploadBuffer(file.buffer, folder, undefined, {
       convertTo: isHeif(file.buffer) ? 'jpg' : undefined,
+      // ADM-01 — seule l'image déposée par la boutique (ou par l'auteur de la
+      // suppression) pourra être détruite à la suppression d'une photo.
+      uploaderId: user.id,
     });
     return {
       url: result.secure_url,

@@ -127,11 +127,58 @@ export class PhotosCommonService {
   }
 
   /**
-   * Cleanup Cloudinary non-bloquant. Log warn si échec.
+   * `publicId` à enregistrer pour une photo : déduit de son URL, **jamais**
+   * repris de la requête (ADM-01). `null` pour une image hors du cloud de
+   * Lilia — sa suppression ne détruira rien.
    */
-  async cleanupCloudinary(publicId: string | null | undefined): Promise<void> {
+  resolvePublicId(url: string): string | null {
+    return this.cloudinary.extractPublicId(url);
+  }
+
+  /**
+   * Cleanup Cloudinary non-bloquant. Log warn si échec.
+   *
+   * ADM-01 — la destruction se fait avec la clé d'administration de la
+   * plateforme : elle n'a lieu que si
+   *  1. aucune autre photo ne référence encore ce `publicId` ;
+   *  2. l'image a été déposée par le propriétaire de la boutique ou par
+   *     l'auteur de la suppression (contexte `uploader` posé à l'upload).
+   * Dans le doute (image ancienne, déposant inconnu, Cloudinary injoignable),
+   * l'image reste : un fichier orphelin coûte quelques kilo-octets, une image
+   * d'autrui détruite ne se récupère pas.
+   */
+  async cleanupCloudinary(
+    publicId: string | null | undefined,
+    scope: { restaurantId: string; actorId: string },
+  ): Promise<void> {
     if (!publicId) return;
     try {
+      const [vendorPhotos, productImages, menuImages, logos, shop] =
+        await Promise.all([
+          this.prisma.vendorPhoto.count({ where: { publicId } }),
+          this.prisma.productImage.count({ where: { publicId } }),
+          this.prisma.menuImage.count({ where: { publicId } }),
+          this.prisma.restaurant.count({ where: { imagePublicId: publicId } }),
+          this.prisma.restaurant.findUnique({
+            where: { id: scope.restaurantId },
+            select: { ownerId: true },
+          }),
+        ]);
+      if (vendorPhotos + productImages + menuImages + logos > 0) {
+        this.logger.log(
+          `Image ${publicId} conservée : encore référencée ailleurs.`,
+        );
+        return;
+      }
+      const uploader = await this.cloudinary.uploaderOf(publicId);
+      const allowed = [scope.actorId, shop?.ownerId].filter(Boolean);
+      if (!uploader || !allowed.includes(uploader)) {
+        this.logger.warn(
+          `Image ${publicId} conservée : déposant ${uploader ?? 'inconnu'} ` +
+            `étranger à la boutique ${scope.restaurantId}.`,
+        );
+        return;
+      }
       await this.cloudinary.deleteImage(publicId);
     } catch (err) {
       this.logger.warn(

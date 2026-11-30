@@ -48,7 +48,10 @@ describe('DeliveriesService (caractérisation — lectures)', () => {
       findMany: jest.fn().mockResolvedValue([{ id: 'q1', nom: 'Poto-Poto' }]),
       findUnique: jest.fn().mockResolvedValue({ nom: 'Poto-Poto' }),
     },
+    platformSettings: { findUnique: jest.fn() },
   };
+  // ADM-04 — `vendorCanAssignDriver` décide si le vendeur lit la liste.
+  const platformSettings = { getSettings: jest.fn() };
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -88,7 +91,7 @@ describe('DeliveriesService (caractérisation — lectures)', () => {
         { provide: NotificationsService, useValue: {} },
         { provide: EventEmitter2, useValue: { emit: jest.fn() } },
         { provide: OrderStateMachine, useValue: {} },
-        { provide: PlatformSettingsService, useValue: {} },
+        { provide: PlatformSettingsService, useValue: platformSettings },
         { provide: TrackingGateway, useValue: {} },
         { provide: TrackingService, useValue: trackingServiceDouble },
       ],
@@ -240,10 +243,75 @@ describe('DeliveriesService (caractérisation — lectures)', () => {
     });
   });
 
+  /**
+   * ADM-04 (audit admin du 29/11/2026) — la liste partait entière à tout
+   * vendeur : un annuaire des livreurs (nom, téléphone, photo, disponibilité),
+   * même quand il ne pouvait plus assigner personne.
+   */
+  describe('getAvailableDeliverers — vue vendeur (ADM-04)', () => {
+    const driver = {
+      id: 'l1',
+      nom: 'Jean Mabiala',
+      phone: '064000000',
+      imageUrl:
+        'https://res.cloudinary.com/c/image/upload/lilia-food/users/l1.jpg',
+      driverStatus: 'AVAILABLE',
+      _count: { deliveries: 0 },
+    };
+
+    it('sans téléphone ni photo quand l’assignation lui est ouverte', async () => {
+      platformSettings.getSettings.mockResolvedValue({
+        vendorCanAssignDriver: true,
+      });
+      prisma.platformSettings.findUnique.mockResolvedValue({
+        dispatchEnabled: false,
+      });
+      prisma.user.findMany.mockResolvedValue([driver]);
+
+      const res = await service.getAvailableDeliverers({
+        role: 'RESTAURATEUR',
+      });
+
+      expect(res.data).toEqual([{ ...driver, phone: null, imageUrl: null }]);
+    });
+
+    it('refusée quand l’assignation est réservée à l’équipe Lilia', async () => {
+      platformSettings.getSettings.mockResolvedValue({
+        vendorCanAssignDriver: false,
+      });
+      await expect(
+        service.getAvailableDeliverers({ role: 'RESTAURATEUR' }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.user.findMany).not.toHaveBeenCalled();
+    });
+
+    it('refusée quand le dispatch FCFS est allumé', async () => {
+      platformSettings.getSettings.mockResolvedValue({
+        vendorCanAssignDriver: true,
+      });
+      prisma.platformSettings.findUnique.mockResolvedValue({
+        dispatchEnabled: true,
+      });
+      await expect(
+        service.getAvailableDeliverers({ role: 'RESTAURATEUR' }),
+      ).rejects.toThrow();
+      expect(prisma.user.findMany).not.toHaveBeenCalled();
+    });
+
+    it("l'ADMIN garde la liste complète, sans condition", async () => {
+      platformSettings.getSettings.mockResolvedValue({
+        vendorCanAssignDriver: false,
+      });
+      prisma.user.findMany.mockResolvedValue([driver]);
+      const res = await service.getAvailableDeliverers({ role: 'ADMIN' });
+      expect(res.data).toEqual([driver]);
+    });
+  });
+
   describe('getAvailableDeliverers', () => {
     it('retourne { data, count } des livreurs', async () => {
       prisma.user.findMany.mockResolvedValue([{ id: 'l1' }]);
-      const res = await service.getAvailableDeliverers();
+      const res = await service.getAvailableDeliverers({ role: 'ADMIN' });
       // Fix L11 : la requête ne ramène plus tous les comptes LIVREUR de la
       // plateforme — les comptes bloqués/supprimés et hors ligne sont exclus.
       //

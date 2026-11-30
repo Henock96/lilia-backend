@@ -284,6 +284,64 @@ describe('DeliveriesService (caractérisation — assignation)', () => {
       });
     });
 
+    /**
+     * ADM-02 (audit admin du 29/11/2026) — la réponse relisait la course avec
+     * `order: true` et la rendait telle quelle : téléphone, adresse et GPS du
+     * client, rémunération du livreur, au vendeur qui assignait.
+     */
+    describe('ADM-02 — réponse de l’assignation', () => {
+      const assignable = {
+        id: 'd1',
+        orderId: 'o1',
+        status: 'EN_ATTENTE',
+        order: {
+          status: 'PRET',
+          isPreorder: false,
+          scheduledFor: null,
+          restaurant: { nom: 'Resto', owner: { firebaseUid: 'uid' } },
+        },
+      };
+
+      it('au vendeur : ni le client, ni la paie du livreur', async () => {
+        prisma.delivery.findUnique.mockResolvedValue(assignable);
+        mockUsers(
+          { id: 'u1', role: 'RESTAURATEUR' },
+          { id: 'liv1', role: 'LIVREUR' },
+        );
+        tx.delivery.findUniqueOrThrow.mockResolvedValue(
+          fullDeliveryRow('ASSIGNER'),
+        );
+
+        const res = await service.assignDeliverer('d1', 'liv1', 'uid');
+        const data = res.data as Record<string, any>;
+
+        expect(data.driverPayXaf).toBeUndefined();
+        expect(data.driverSharePercent).toBeUndefined();
+        expect(data.order.contactPhone).toBeNull();
+        expect(data.order.deliveryLatitude).toBeNull();
+        expect(data.order.deliveryLongitude).toBeNull();
+        expect(data.order.userId).toBeNull();
+        expect(data.order.user).toMatchObject({ phone: null });
+      });
+
+      it("à l'ADMIN : la course entière", async () => {
+        prisma.delivery.findUnique.mockResolvedValue({
+          ...assignable,
+          order: {
+            ...assignable.order,
+            restaurant: { nom: 'Resto', owner: { firebaseUid: 'autre' } },
+          },
+        });
+        mockUsers({ id: 'a1', role: 'ADMIN' }, { id: 'liv1', role: 'LIVREUR' });
+        const row = fullDeliveryRow('ASSIGNER');
+        tx.delivery.findUniqueOrThrow.mockResolvedValue(row);
+
+        const res = await service.assignDeliverer('d1', 'liv1', 'uid');
+
+        expect(res.data).toBe(row);
+      });
+    });
+
     it('réassignation : transmet l’ancien livreur pour qu’il soit libéré', async () => {
       prisma.delivery.findUnique.mockResolvedValue({
         id: 'd1',

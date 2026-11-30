@@ -87,8 +87,8 @@ export class DeliveriesController {
   @Get('deliverers')
   @Roles('RESTAURATEUR', 'ADMIN')
   @ApiOperation({ summary: 'Livreurs disponibles' })
-  getAvailableDeliverers() {
-    return this.deliveriesService.getAvailableDeliverers();
+  getAvailableDeliverers(@CurrentUser() user: User) {
+    return this.deliveriesService.getAvailableDeliverers(user);
   }
 
   @Get('my-missions')

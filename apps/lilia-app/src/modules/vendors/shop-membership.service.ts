@@ -80,12 +80,26 @@ export class ShopMembershipService {
       where: { email: { equals: input.email.trim(), mode: 'insensitive' } },
       select: { id: true, role: true, statusUser: true },
     });
+    const eligible =
+      !!user && user.role === 'RESTAURATEUR' && user.statusUser === 'ACTIVE';
+    if (!eligible && actor.role !== 'ADMIN') {
+      // ADM-06 (audit admin du 29/11/2026) — trois réponses distinctes (404
+      // inconnu, 409 non vendeur, 409 déjà membre) faisaient de cette route
+      // un oracle : un vendeur testait si un e-mail était inscrit, et s'il
+      // était vendeur. Pour lui, une seule réponse ; l'ADMIN garde le détail,
+      // dont le support a besoin.
+      throw new ConflictException({
+        message:
+          'Ce compte ne peut pas être ajouté. La personne doit avoir un compte vendeur actif : rapprochez-vous de l’équipe Lilia.',
+        code: 'MEMBER_NOT_ELIGIBLE',
+      });
+    }
     if (!user) {
       throw new NotFoundException(
         'Aucun compte avec cet e-mail : la personne doit d’abord créer le sien (son identité, sa double authentification).',
       );
     }
-    if (user.role !== 'RESTAURATEUR' || user.statusUser !== 'ACTIVE') {
+    if (!eligible) {
       throw new ConflictException({
         message:
           'Ce compte n’est pas un compte vendeur actif. Un administrateur doit d’abord lui attribuer le rôle vendeur.',
